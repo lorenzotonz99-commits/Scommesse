@@ -4,60 +4,114 @@ import * as slip from '../slip.js';
 import { esc, fmt, fmtOdds, toast, errMsg, busy, loading, emptyState, potentialWin } from '../ui.js';
 
 let slipOpen = false;
+const openChars = new Set(); // personaggi aperti (resta mentre navighi)
 
 export async function renderQuote(el, isCurrent) {
   loading(el);
-  const markets = await fetchMarkets();
+  const data = await fetchData();
   if (!isCurrent()) return;
-  if (!markets) {
+  if (!data) {
     el.innerHTML = emptyState('Impossibile caricare le quote.');
     return;
   }
+  const { characters, markets } = data;
 
   slip.syncWithMarkets(markets);
   const visible = markets.filter((m) => m.active && m.market_options.length);
-  const singole = visible.filter((m) => m.kind === 'singola');
-  const speciali = visible.filter((m) => m.kind === 'speciale');
+  // Solo i personaggi con almeno un mercato giocabile.
+  const groups = characters
+    .map((c) => ({ ...c, markets: visible.filter((m) => m.character_id === c.id) }))
+    .filter((c) => c.markets.length);
+  if (groups.length === 1) openChars.add(groups[0].id);
 
   el.innerHTML = `
     <div class="markets">
-      ${visible.length ? '' : emptyState('Nessun mercato attivo al momento.')}
-      ${singole.length ? `<h2 class="section-title">Singole</h2>${singole.map(marketCard).join('')}` : ''}
-      ${speciali.length ? `<h2 class="section-title">Speciali</h2>${speciali.map(marketCard).join('')}` : ''}
+      ${groups.length ? groups.map(characterBlock).join('') : emptyState('Nessun mercato attivo al momento.')}
     </div>
     <div id="slip" class="slip"></div>`;
 
   el.querySelector('.markets').addEventListener('click', (ev) => {
+    const head = ev.target.closest('[data-char-toggle]');
+    if (head) {
+      const id = Number(head.dataset.charToggle);
+      if (openChars.has(id)) openChars.delete(id);
+      else openChars.add(id);
+      const block = head.closest('.character');
+      block.classList.toggle('open', openChars.has(id));
+      head.setAttribute('aria-expanded', openChars.has(id));
+      return;
+    }
     const b = ev.target.closest('[data-opt]');
     if (!b) return;
     const m = visible.find((x) => x.id === Number(b.dataset.market));
     const o = m.market_options.find((x) => x.id === Number(b.dataset.opt));
+    const c = characters.find((x) => x.id === m.character_id);
     slip.toggle({
       option_id: o.id,
+      character_name: c?.name || '',
       market_title: m.title,
       option_label: o.label,
       kind: m.kind,
       odds: Number(o.odds),
     });
     b.classList.toggle('selected', slip.inSlip(o.id));
+    refreshCount(b.closest('.character'));
     drawSlip(el, isCurrent);
   });
 
   drawSlip(el, isCurrent);
 }
 
-async function fetchMarkets() {
-  const { data, error } = await supabase
-    .from('markets')
-    .select('id, title, kind, active, sort_order, market_options(id, label, odds, sort_order)')
-    .order('sort_order')
-    .order('id');
+async function fetchData() {
+  const [cRes, mRes] = await Promise.all([
+    supabase.from('characters').select('id, name').order('created_at').order('id'),
+    supabase
+      .from('markets')
+      .select('id, character_id, title, kind, active, sort_order, market_options(id, label, odds, sort_order)')
+      .order('sort_order')
+      .order('id'),
+  ]);
+  const error = cRes.error || mRes.error;
   if (error) {
     toast(errMsg(error), 'error');
     return null;
   }
-  data.forEach((m) => m.market_options.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id));
-  return data;
+  mRes.data.forEach((m) => m.market_options.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id));
+  return { characters: cRes.data, markets: mRes.data };
+}
+
+/** Quante selezioni di questo personaggio sono nella schedina. */
+function selectedIn(c) {
+  return c.markets.reduce((n, m) => n + m.market_options.filter((o) => slip.inSlip(o.id)).length, 0);
+}
+
+function refreshCount(block) {
+  if (!block) return;
+  const n = block.querySelectorAll('.opt.selected').length;
+  const pill = block.querySelector('.char-selected');
+  pill.textContent = n ? `${n} in schedina` : '';
+  pill.hidden = !n;
+}
+
+function characterBlock(c) {
+  const open = openChars.has(c.id);
+  const singole = c.markets.filter((m) => m.kind === 'singola');
+  const speciali = c.markets.filter((m) => m.kind === 'speciale');
+  const sel = selectedIn(c);
+  return `
+    <section class="character ${open ? 'open' : ''}">
+      <button type="button" class="char-head" data-char-toggle="${c.id}" aria-expanded="${open}">
+        <span class="char-avatar">${esc(c.name.charAt(0).toUpperCase())}</span>
+        <span class="char-name">${esc(c.name)}</span>
+        <span class="char-selected pill" ${sel ? '' : 'hidden'}>${sel ? `${sel} in schedina` : ''}</span>
+        <span class="char-count">${c.markets.length} ${c.markets.length === 1 ? 'mercato' : 'mercati'}</span>
+        <span class="chev" aria-hidden="true">▾</span>
+      </button>
+      <div class="char-body">
+        ${singole.length ? `<h2 class="section-title">Singole</h2>${singole.map(marketCard).join('')}` : ''}
+        ${speciali.length ? `<h2 class="section-title">Speciali</h2>${speciali.map(marketCard).join('')}` : ''}
+      </div>
+    </section>`;
 }
 
 function marketCard(m) {
@@ -107,7 +161,7 @@ function drawSlip(el, isCurrent) {
         <div class="slip-item ${i.unavailable ? 'unavailable' : ''}" data-id="${i.option_id}">
           <div class="slip-head">
             <div>
-              <div class="slip-market">${esc(i.market_title)}</div>
+              <div class="slip-market">${i.character_name ? `<strong>${esc(i.character_name)}</strong> · ` : ''}${esc(i.market_title)}</div>
               <div class="slip-opt">${esc(i.option_label)} <span class="odds">@ ${fmtOdds(i.odds)}</span>
                 ${i.oddsChanged ? '<span class="tag warn">quota aggiornata</span>' : ''}
                 ${i.unavailable ? '<span class="tag warn">non disponibile</span>' : ''}
@@ -170,6 +224,7 @@ function drawSlip(el, isCurrent) {
   box.querySelector('#slip-clear').onclick = () => {
     slip.clear();
     el.querySelectorAll('.opt.selected').forEach((b) => b.classList.remove('selected'));
+    el.querySelectorAll('.character').forEach(refreshCount);
     drawSlip(el, isCurrent);
   };
 
@@ -189,7 +244,9 @@ function drawSlip(el, isCurrent) {
     if (r) {
       const id = Number(r.dataset.remove);
       slip.remove(id);
-      el.querySelector(`.opt[data-opt="${id}"]`)?.classList.remove('selected');
+      const optBtn = el.querySelector(`.opt[data-opt="${id}"]`);
+      optBtn?.classList.remove('selected');
+      refreshCount(optBtn?.closest('.character'));
       drawSlip(el, isCurrent);
       return;
     }

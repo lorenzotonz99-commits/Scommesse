@@ -109,6 +109,7 @@ function betCard(b, uid, name) {
   const head = `
     <div class="bet-head">
       <div>
+        ${b.character_name ? `<div class="bet-char">${esc(b.character_name)}</div>` : ''}
         <div class="bet-market">${esc(b.market_title)} ${special}</div>
         <div class="bet-opt">${esc(b.option_label)} <span class="odds">@ ${fmtOdds(b.odds)}</span></div>
       </div>

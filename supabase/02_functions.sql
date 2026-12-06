@@ -55,88 +55,7 @@ as $$
 $$;
 
 -- ---------- Piazza le scommesse della schedina ----------
--- p_selections: [{ "option_id": 1, "stake": 50, "expected_odds": 1.20, "note": "..." }, ...]
--- Ogni selezione diventa una scommessa singola. Tutto o niente.
-create or replace function public.place_bets(p_selections jsonb)
-returns integer   -- nuovo saldo
-language plpgsql security definer set search_path = public
-as $$
-declare
-  v_uid      uuid := auth.uid();
-  v_balance  integer;
-  v_total    integer := 0;
-  v_sel      jsonb;
-  v_stake_n  numeric;
-  v_stake    integer;
-  v_expected numeric;
-  v_note     text;
-  v_opt      record;
-begin
-  if v_uid is null then
-    raise exception 'Devi essere loggato';
-  end if;
-  if p_selections is null or jsonb_typeof(p_selections) <> 'array'
-     or jsonb_array_length(p_selections) = 0 then
-    raise exception 'La schedina è vuota';
-  end if;
-  if jsonb_array_length(p_selections) > 30 then
-    raise exception 'Massimo 30 selezioni per schedina';
-  end if;
-
-  select balance into v_balance from public.profiles where id = v_uid for update;
-  if not found then
-    raise exception 'Profilo non trovato';
-  end if;
-
-  for v_sel in select value from jsonb_array_elements(p_selections) loop
-    begin
-      v_stake_n  := (v_sel ->> 'stake')::numeric;
-      v_expected := (v_sel ->> 'expected_odds')::numeric;
-    exception when others then
-      raise exception 'Dati della schedina non validi';
-    end;
-
-    if v_stake_n is null or v_stake_n <> trunc(v_stake_n) then
-      raise exception 'La puntata deve essere un numero intero di token';
-    end if;
-    v_stake := v_stake_n::integer;
-    if v_stake < 20 then
-      raise exception 'La puntata minima è 20 token';
-    end if;
-
-    select o.id, o.label, o.odds, m.id as market_id, m.title, m.kind, m.active
-      into v_opt
-      from public.market_options o
-      join public.markets m on m.id = o.market_id
-     where o.id = (v_sel ->> 'option_id')::bigint
-       for share of o, m;
-    if not found then
-      raise exception 'Opzione non trovata (forse è stata rimossa)';
-    end if;
-    if not v_opt.active then
-      raise exception 'Il mercato "%" è sospeso', v_opt.title;
-    end if;
-    if v_expected is null or v_expected <> v_opt.odds then
-      raise exception 'La quota di "% – %" è cambiata: ora è %', v_opt.title, v_opt.label, v_opt.odds;
-    end if;
-
-    v_total := v_total + v_stake;
-    if v_total > v_balance then
-      raise exception 'Saldo insufficiente: hai % token, la schedina ne richiede almeno %', v_balance, v_total;
-    end if;
-
-    v_note := nullif(left(trim(coalesce(v_sel ->> 'note', '')), 200), '');
-
-    insert into public.bets (user_id, option_id, market_id, market_title, option_label, kind, odds, stake, note)
-    values (v_uid, v_opt.id, v_opt.market_id, v_opt.title, v_opt.label, v_opt.kind, v_opt.odds, v_stake, v_note);
-  end loop;
-
-  update public.profiles set balance = balance - v_total
-   where id = v_uid
-   returning balance into v_balance;
-  return v_balance;
-end;
-$$;
+-- La funzione place_bets si trova in 04_personaggi.sql (copia anche il personaggio).
 
 -- ---------- Proponi un esito ----------
 create or replace function public.propose_outcome(p_bet_id bigint, p_outcome text)
@@ -348,7 +267,6 @@ as $$
 $$;
 
 -- ---------- Permessi di esecuzione ----------
-revoke execute on function public.place_bets(jsonb)                from public, anon;
 revoke execute on function public.propose_outcome(bigint, text)    from public, anon;
 revoke execute on function public.withdraw_proposal(bigint)        from public, anon;
 revoke execute on function public.confirm_outcome(bigint)          from public, anon;
@@ -358,7 +276,6 @@ revoke execute on function public.leaderboard(date)                from public, 
 revoke execute on function public.leaderboard_months()             from public, anon;
 revoke execute on function public.handle_new_user()                from public, anon, authenticated;
 
-grant execute on function public.place_bets(jsonb)                 to authenticated;
 grant execute on function public.propose_outcome(bigint, text)     to authenticated;
 grant execute on function public.withdraw_proposal(bigint)         to authenticated;
 grant execute on function public.confirm_outcome(bigint)           to authenticated;

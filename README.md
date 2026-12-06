@@ -26,6 +26,7 @@ Stack: Vite + JavaScript, Supabase (database + login), Netlify (hosting) collega
    1. `supabase/01_schema.sql`
    2. `supabase/02_functions.sql`
    3. `supabase/03_seed.sql` ← solo una volta (crea i mercati iniziali)
+   4. `supabase/04_personaggi.sql` (personaggi: assegna i mercati iniziali a SELLA)
 3. **Authentication → Sign In / Providers → Email**: deve essere attivo.
    - Tra amici è più comodo **disattivare "Confirm email"**: ci si registra e si entra subito.
    - Se la lasci attiva, ognuno riceve una mail di conferma: in quel caso imposta bene gli URL (punto 4 della sezione Netlify).
@@ -109,7 +110,8 @@ Consiglio: sul telefono apri il sito e usa "Aggiungi a schermata Home" per averl
 
 ## Gestione
 
-- **Gestisci quote** (solo admin): crea mercati, aggiungi/elimina opzioni, cambia quote, sospendi/riattiva, rinomina, nomina admin.
+- **Personaggi**: ogni mercato appartiene a un personaggio (es. SELLA). Nella pagina Quote si tocca un nome e si apre la tendina con i suoi mercati.
+- **Gestisci quote** (solo admin): crea personaggi (nascono vuoti), crea mercati dentro ogni personaggio, aggiungi/elimina opzioni, cambia quote, sospendi/riattiva, rinomina, nomina admin.
   Le scommesse già fatte mantengono la quota del momento.
 - Per azzerare tutto (es. nuova stagione): nello SQL Editor
   `truncate public.bets, public.topups; update public.profiles set balance = 1000;`
@@ -120,6 +122,7 @@ Consiglio: sul telefono apri il sito e usa "Aggiungi a schermata Home" per averl
 supabase/01_schema.sql     tabelle, vincoli, sicurezza (RLS)
 supabase/02_functions.sql  registrazione, scommesse, esiti, ricariche, classifica
 supabase/03_seed.sql       mercati iniziali
+supabase/04_personaggi.sql personaggi (SELLA, ...) e piazzamento scommesse
 src/main.js                avvio, login, barra di navigazione
 src/pages/*.js             Quote, Scommesse, Classifica, Profilo, Gestisci quote
 src/slip.js                schedina

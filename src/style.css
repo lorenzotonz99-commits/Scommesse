@@ -299,3 +299,33 @@ body.has-slip #toast { bottom: calc(var(--tabbar-h) + var(--safe-b) + 80px); }
 .opt-edit input { width: 86px; margin: 0; padding: 7px 8px; }
 .add-opt { display: grid; grid-template-columns: 1fr 86px auto; gap: 8px; margin-top: 10px; }
 .add-opt input { margin: 0; padding: 8px; }
+
+/* ---------- Personaggi (fisarmonica) ---------- */
+.character {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--radius); margin-bottom: 12px; overflow: hidden;
+}
+.char-head {
+  width: 100%; display: flex; align-items: center; gap: 12px;
+  background: none; border: 0; padding: 14px; cursor: pointer; text-align: left;
+  min-height: 64px;
+}
+.char-avatar {
+  width: 40px; height: 40px; border-radius: 50%; flex: none;
+  display: grid; place-items: center; font-weight: 800;
+  background: var(--accent); color: var(--accent-ink);
+}
+.char-name { font-weight: 800; font-size: 1.08rem; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.char-count { font-size: .8rem; color: var(--muted); white-space: nowrap; }
+.char-selected { margin: 0; white-space: nowrap; }
+.char-selected[hidden] { display: none; }
+.chev { color: var(--muted); transition: transform .2s; }
+.character.open .chev { transform: rotate(180deg); }
+.char-body { display: none; padding: 0 12px 4px; border-top: 1px solid var(--line); }
+.character.open .char-body { display: block; }
+.char-body .section-title:first-child { margin-top: 14px; }
+.char-body .card { background: var(--bg-2); }
+.char-body > .ma-tools { margin-top: 12px; }
+.bet-char { font-size: .72rem; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--special); }
+.inline-form { display: flex; gap: 8px; }
+.inline-form input { margin: 0; flex: 1; }

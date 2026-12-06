@@ -1,0 +1,232 @@
+import { supabase } from '../supabase.js';
+import { store, setBalance } from '../store.js';
+import * as slip from '../slip.js';
+import { esc, fmt, fmtOdds, toast, errMsg, busy, loading, emptyState, potentialWin } from '../ui.js';
+
+let slipOpen = false;
+
+export async function renderQuote(el, isCurrent) {
+  loading(el);
+  const markets = await fetchMarkets();
+  if (!isCurrent()) return;
+  if (!markets) {
+    el.innerHTML = emptyState('Impossibile caricare le quote.');
+    return;
+  }
+
+  slip.syncWithMarkets(markets);
+  const visible = markets.filter((m) => m.active && m.market_options.length);
+  const singole = visible.filter((m) => m.kind === 'singola');
+  const speciali = visible.filter((m) => m.kind === 'speciale');
+
+  el.innerHTML = `
+    <div class="markets">
+      ${visible.length ? '' : emptyState('Nessun mercato attivo al momento.')}
+      ${singole.length ? `<h2 class="section-title">Singole</h2>${singole.map(marketCard).join('')}` : ''}
+      ${speciali.length ? `<h2 class="section-title">Speciali</h2>${speciali.map(marketCard).join('')}` : ''}
+    </div>
+    <div id="slip" class="slip"></div>`;
+
+  el.querySelector('.markets').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-opt]');
+    if (!b) return;
+    const m = visible.find((x) => x.id === Number(b.dataset.market));
+    const o = m.market_options.find((x) => x.id === Number(b.dataset.opt));
+    slip.toggle({
+      option_id: o.id,
+      market_title: m.title,
+      option_label: o.label,
+      kind: m.kind,
+      odds: Number(o.odds),
+    });
+    b.classList.toggle('selected', slip.inSlip(o.id));
+    drawSlip(el, isCurrent);
+  });
+
+  drawSlip(el, isCurrent);
+}
+
+async function fetchMarkets() {
+  const { data, error } = await supabase
+    .from('markets')
+    .select('id, title, kind, active, sort_order, market_options(id, label, odds, sort_order)')
+    .order('sort_order')
+    .order('id');
+  if (error) {
+    toast(errMsg(error), 'error');
+    return null;
+  }
+  data.forEach((m) => m.market_options.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id));
+  return data;
+}
+
+function marketCard(m) {
+  return `
+    <article class="card market">
+      <h3>${esc(m.title)} ${m.kind === 'speciale' ? '<span class="tag special">Speciale</span>' : ''}</h3>
+      <div class="options">
+        ${m.market_options.map((o) => `
+          <button type="button" class="opt ${slip.inSlip(o.id) ? 'selected' : ''}"
+            data-market="${m.id}" data-opt="${o.id}">
+            <span class="opt-label">${esc(o.label)}</span>
+            <span class="opt-odds">${fmtOdds(o.odds)}</span>
+          </button>`).join('')}
+      </div>
+    </article>`;
+}
+
+function totals() {
+  const items = slip.getSlip().filter((i) => !i.unavailable);
+  const stake = items.reduce((s, i) => s + (parseInt(i.stake, 10) || 0), 0);
+  const win = items.reduce((s, i) => s + potentialWin(i.stake, i.odds), 0);
+  return { stake, win, count: items.length };
+}
+
+function drawSlip(el, isCurrent) {
+  const box = el.querySelector('#slip');
+  if (!box) return;
+  const items = slip.getSlip();
+  document.body.classList.toggle('has-slip', items.length > 0);
+  if (!items.length) {
+    box.innerHTML = '';
+    box.classList.remove('open');
+    slipOpen = false;
+    return;
+  }
+  const t = totals();
+  const balance = store.profile?.balance ?? 0;
+
+  box.classList.toggle('open', slipOpen);
+  box.innerHTML = `
+    <button type="button" class="slip-bar" id="slip-toggle">
+      <span>🧾 Schedina <span class="pill">${items.length}</span></span>
+      <span class="slip-sum">Totale <strong id="slip-total">${fmt(t.stake)}</strong> ${slipOpen ? '▾' : '▴'}</span>
+    </button>
+    <div class="slip-body">
+      ${items.map((i) => `
+        <div class="slip-item ${i.unavailable ? 'unavailable' : ''}" data-id="${i.option_id}">
+          <div class="slip-head">
+            <div>
+              <div class="slip-market">${esc(i.market_title)}</div>
+              <div class="slip-opt">${esc(i.option_label)} <span class="odds">@ ${fmtOdds(i.odds)}</span>
+                ${i.oddsChanged ? '<span class="tag warn">quota aggiornata</span>' : ''}
+                ${i.unavailable ? '<span class="tag warn">non disponibile</span>' : ''}
+              </div>
+            </div>
+            <button type="button" class="icon-btn" data-remove="${i.option_id}" aria-label="Rimuovi">✕</button>
+          </div>
+          ${i.unavailable ? '' : `
+          <div class="slip-row">
+            <label class="stake">Puntata
+              <input type="number" inputmode="numeric" min="${slip.MIN_STAKE}" step="1"
+                value="${esc(i.stake)}" data-stake="${i.option_id}" />
+            </label>
+            <div class="chips">
+              ${[20, 50, 100].map((v) => `<button type="button" class="chip" data-quick="${i.option_id}" data-v="${v}">${v}</button>`).join('')}
+            </div>
+          </div>
+          <div class="slip-win">Vincita potenziale: <strong data-win="${i.option_id}">${fmt(potentialWin(i.stake, i.odds))}</strong></div>
+          <input class="note" type="text" maxlength="200" placeholder="Nota (facoltativa), es. entro stasera"
+            value="${esc(i.note)}" data-note="${i.option_id}" />`}
+        </div>`).join('')}
+      <div class="slip-totals">
+        <div>Saldo <strong>${fmt(balance)}</strong></div>
+        <div>Puntata totale <strong id="slip-total-2">${fmt(t.stake)}</strong></div>
+        <div>Vincita potenziale <strong id="slip-win-total">${fmt(t.win)}</strong></div>
+      </div>
+      <p class="error-text" id="slip-error"></p>
+      <div class="slip-actions">
+        <button type="button" class="btn ghost" id="slip-clear">Svuota</button>
+        <button type="button" class="btn primary" id="slip-submit">Scommetti</button>
+      </div>
+    </div>`;
+
+  const validate = () => {
+    const { stake, count } = totals();
+    const bad = slip.getSlip().some((i) => !i.unavailable && !((parseInt(i.stake, 10) || 0) >= slip.MIN_STAKE));
+    let msg = '';
+    if (!count) msg = 'Nessuna selezione disponibile.';
+    else if (bad) msg = `La puntata minima è ${slip.MIN_STAKE} token.`;
+    else if (stake > balance) msg = 'Saldo insufficiente. Puoi ricaricare dal Profilo.';
+    box.querySelector('#slip-error').textContent = msg;
+    box.querySelector('#slip-submit').disabled = Boolean(msg);
+  };
+
+  const refreshNumbers = (id) => {
+    const i = slip.getSlip().find((x) => x.option_id === id);
+    const w = box.querySelector(`[data-win="${id}"]`);
+    if (i && w) w.textContent = fmt(potentialWin(i.stake, i.odds));
+    const tt = totals();
+    box.querySelector('#slip-total').textContent = fmt(tt.stake);
+    box.querySelector('#slip-total-2').textContent = fmt(tt.stake);
+    box.querySelector('#slip-win-total').textContent = fmt(tt.win);
+    validate();
+  };
+
+  box.querySelector('#slip-toggle').onclick = () => {
+    slipOpen = !slipOpen;
+    drawSlip(el, isCurrent);
+  };
+  box.querySelector('#slip-clear').onclick = () => {
+    slip.clear();
+    el.querySelectorAll('.opt.selected').forEach((b) => b.classList.remove('selected'));
+    drawSlip(el, isCurrent);
+  };
+
+  box.oninput = (ev) => {
+    const s = ev.target.dataset.stake;
+    const n = ev.target.dataset.note;
+    if (s) {
+      slip.update(Number(s), { stake: ev.target.value }, { silent: true });
+      refreshNumbers(Number(s));
+    } else if (n) {
+      slip.update(Number(n), { note: ev.target.value }, { silent: true });
+    }
+  };
+
+  box.onclick = (ev) => {
+    const r = ev.target.closest('[data-remove]');
+    if (r) {
+      const id = Number(r.dataset.remove);
+      slip.remove(id);
+      el.querySelector(`.opt[data-opt="${id}"]`)?.classList.remove('selected');
+      drawSlip(el, isCurrent);
+      return;
+    }
+    const q = ev.target.closest('[data-quick]');
+    if (q) {
+      const id = Number(q.dataset.quick);
+      slip.update(id, { stake: q.dataset.v }, { silent: true });
+      box.querySelector(`[data-stake="${id}"]`).value = q.dataset.v;
+      refreshNumbers(id);
+    }
+  };
+
+  const submit = box.querySelector('#slip-submit');
+  submit.onclick = () => busy(submit, () => placeBets(el, isCurrent));
+  validate();
+}
+
+async function placeBets(el, isCurrent) {
+  const items = slip.getSlip().filter((i) => !i.unavailable);
+  const payload = items.map((i) => ({
+    option_id: i.option_id,
+    stake: parseInt(i.stake, 10),
+    expected_odds: i.odds,
+    note: i.note || null,
+  }));
+
+  const { data, error } = await supabase.rpc('place_bets', { p_selections: payload });
+  if (error) {
+    toast(errMsg(error), 'error');
+    // Se la quota è cambiata o un mercato è stato sospeso, ricarico tutto.
+    if (/quota|sospeso|non trovata/i.test(error.message || '')) await renderQuote(el, isCurrent);
+    return;
+  }
+  setBalance(data);
+  // Tolgo dalla schedina solo quelle giocate; restano quelle non disponibili.
+  items.forEach((i) => slip.remove(i.option_id));
+  slipOpen = false;
+  toast(items.length === 1 ? 'Scommessa piazzata!' : `${items.length} scommesse piazzate!`);
+  await renderQuote(el, isCurrent);
+}

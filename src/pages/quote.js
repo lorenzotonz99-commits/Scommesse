@@ -74,6 +74,7 @@ export async function renderQuote(el, isCurrent, { silent = false } = {}) {
     const c = characters.find((x) => x.id === m.character_id);
     slip.toggle({
       option_id: o.id,
+      market_id: m.id,
       character_name: c?.name || '',
       market_title: m.title,
       option_label: o.label,
@@ -235,6 +236,10 @@ function marketCard(m) {
     </article>`;
 }
 
+/** Multipla attiva? (serve averla scelta e almeno 2 selezioni) */
+const isMulti = () => slip.getMulti().mode === 'multipla' && slip.getSlip().length >= 2;
+const marketOf = (i) => i.market_id ?? optIndex.get(i.option_id)?.m.id;
+
 /** Aggiorna solo i numeri della schedina (non tocca i campi in cui stai scrivendo). */
 function refreshSlipOdds(el) {
   const box = el.querySelector('#slip');
@@ -249,13 +254,37 @@ function refreshSlipOdds(el) {
   }
   const t = totals();
   box.querySelector('#slip-win-total').textContent = fmt(t.win);
+  for (const id of ['#slip-multi-odds', '#slip-bar-odds']) {
+    const mo = box.querySelector(id);
+    if (mo) mo.textContent = fmtOdds(t.odds);
+  }
 }
 
 function totals() {
   const items = slip.getSlip().filter((i) => !i.unavailable);
+  if (isMulti()) {
+    const stake = parseInt(slip.getMulti().stake, 10) || 0;
+    const odds = slip.multiOdds(items);
+    return { stake, odds, win: potentialWin(stake, odds), count: items.length };
+  }
   const stake = items.reduce((s, i) => s + (parseInt(i.stake, 10) || 0), 0);
   const win = items.reduce((s, i) => s + potentialWin(i.stake, i.odds), 0);
   return { stake, win, count: items.length };
+}
+
+/** Selezioni dello stesso mercato (non ammesse nella multipla). */
+function duplicateMarkets(items) {
+  const seen = new Map();
+  const dup = new Set();
+  for (const i of items) {
+    const k = marketOf(i);
+    if (k == null) continue;
+    if (seen.has(k)) {
+      dup.add(i.option_id);
+      dup.add(seen.get(k));
+    } else seen.set(k, i.option_id);
+  }
+  return dup;
 }
 
 function drawSlip(el, isCurrent) {
@@ -269,29 +298,38 @@ function drawSlip(el, isCurrent) {
     slipOpen = false;
     return;
   }
+  const multi = isMulti();
+  const m = slip.getMulti();
   const t = totals();
   const balance = store.profile?.balance ?? 0;
+  const dup = multi ? duplicateMarkets(items.filter((i) => !i.unavailable)) : new Set();
 
   box.classList.toggle('open', slipOpen);
   box.innerHTML = `
     <button type="button" class="slip-bar" id="slip-toggle">
-      <span>🧾 Schedina <span class="pill">${items.length}</span></span>
-      <span class="slip-sum">Totale <strong id="slip-total">${fmt(t.stake)}</strong> ${slipOpen ? '▾' : '▴'}</span>
+      <span>🧾 ${multi ? 'Multipla' : 'Schedina'} <span class="pill">${items.length}</span></span>
+      <span class="slip-sum">${multi ? `@ <strong id="slip-bar-odds">${fmtOdds(t.odds)}</strong> · ` : ''}Totale <strong id="slip-total">${fmt(t.stake)}</strong> ${slipOpen ? '▾' : '▴'}</span>
     </button>
     <div class="slip-body">
+      ${items.length >= 2 ? `
+      <div class="segmented slip-mode">
+        <button type="button" data-mode="singole" class="${multi ? '' : 'on'}">Singole</button>
+        <button type="button" data-mode="multipla" class="${multi ? 'on' : ''}">Multipla</button>
+      </div>` : ''}
       ${items.map((i) => `
-        <div class="slip-item ${i.unavailable ? 'unavailable' : ''}" data-id="${i.option_id}">
+        <div class="slip-item ${i.unavailable ? 'unavailable' : ''} ${multi ? 'compact' : ''}" data-id="${i.option_id}">
           <div class="slip-head">
             <div>
               <div class="slip-market">${i.character_name ? `<strong>${esc(i.character_name)}</strong> · ` : ''}${esc(i.market_title)}</div>
               <div class="slip-opt">${esc(i.option_label)} <span class="odds" data-slip-odds="${i.option_id}">@ ${fmtOdds(i.odds)}</span>
                 <span class="tag warn" data-changed="${i.option_id}" ${i.oddsChanged && !i.unavailable ? '' : 'hidden'}>quota aggiornata</span>
                 ${i.unavailable ? '<span class="tag warn">chiusa / non disponibile</span>' : ''}
+                ${dup.has(i.option_id) ? '<span class="tag warn">stesso mercato</span>' : ''}
               </div>
             </div>
             <button type="button" class="icon-btn" data-remove="${i.option_id}" aria-label="Rimuovi">✕</button>
           </div>
-          ${i.unavailable ? '' : `
+          ${i.unavailable || multi ? '' : `
           <div class="slip-row">
             <label class="stake">Puntata
               <input type="number" inputmode="numeric" min="${slip.MIN_STAKE}" step="1"
@@ -305,25 +343,48 @@ function drawSlip(el, isCurrent) {
           <input class="note" type="text" maxlength="200" placeholder="Nota (facoltativa), es. entro stasera"
             value="${esc(i.note)}" data-note="${i.option_id}" />`}
         </div>`).join('')}
+      ${multi ? `
+      <div class="slip-item multi-stake">
+        <div class="slip-row">
+          <label class="stake">Puntata multipla
+            <input type="number" inputmode="numeric" min="${slip.MIN_STAKE}" step="1" value="${esc(m.stake)}" data-mstake="1" />
+          </label>
+          <div class="chips">
+            ${[20, 50, 100].map((v) => `<button type="button" class="chip" data-mquick="${v}">${v}</button>`).join('')}
+          </div>
+        </div>
+        <input class="note" type="text" maxlength="200" placeholder="Nota (facoltativa)" value="${esc(m.note)}" data-mnote="1" />
+        <p class="hint">Vinci solo se indovini tutte le selezioni. Una selezione annullata vale quota 1.</p>
+      </div>` : ''}
       <div class="slip-totals">
         <div>Saldo <strong>${fmt(balance)}</strong></div>
+        ${multi ? `<div>Quota totale <strong id="slip-multi-odds">${fmtOdds(t.odds)}</strong></div>` : ''}
         <div>Puntata totale <strong id="slip-total-2">${fmt(t.stake)}</strong></div>
         <div>Vincita potenziale <strong id="slip-win-total">${fmt(t.win)}</strong></div>
       </div>
       <p class="error-text" id="slip-error"></p>
       <div class="slip-actions">
         <button type="button" class="btn ghost" id="slip-clear">Svuota</button>
-        <button type="button" class="btn primary" id="slip-submit">Scommetti</button>
+        <button type="button" class="btn primary" id="slip-submit">${multi ? 'Gioca multipla' : 'Scommetti'}</button>
       </div>
     </div>`;
 
   const validate = () => {
-    const { stake, count } = totals();
-    const bad = slip.getSlip().some((i) => !i.unavailable && !((parseInt(i.stake, 10) || 0) >= slip.MIN_STAKE));
+    const { stake, count, odds } = totals();
     let msg = '';
-    if (!count) msg = 'Nessuna selezione disponibile.';
-    else if (bad) msg = `La puntata minima è ${slip.MIN_STAKE} token.`;
-    else if (stake > balance) msg = 'Saldo insufficiente. Puoi ricaricare dal Profilo.';
+    if (multi) {
+      if (count < 2) msg = 'Servono almeno 2 selezioni disponibili per la multipla.';
+      else if (count > slip.MAX_LEGS) msg = `La multipla può avere al massimo ${slip.MAX_LEGS} selezioni.`;
+      else if (dup.size) msg = 'Nella multipla puoi mettere una sola selezione per mercato.';
+      else if (odds > slip.MAX_TOTAL_ODDS) msg = `La quota totale non può superare ${slip.MAX_TOTAL_ODDS}.`;
+      else if (!(stake >= slip.MIN_STAKE)) msg = `La puntata minima è ${slip.MIN_STAKE} token.`;
+      else if (stake > balance) msg = 'Saldo insufficiente. Puoi ricaricare dal Profilo.';
+    } else {
+      const bad = slip.getSlip().some((i) => !i.unavailable && !((parseInt(i.stake, 10) || 0) >= slip.MIN_STAKE));
+      if (!count) msg = 'Nessuna selezione disponibile.';
+      else if (bad) msg = `La puntata minima è ${slip.MIN_STAKE} token.`;
+      else if (stake > balance) msg = 'Saldo insufficiente. Puoi ricaricare dal Profilo.';
+    }
     box.querySelector('#slip-error').textContent = msg;
     box.querySelector('#slip-submit').disabled = Boolean(msg);
   };
@@ -351,17 +412,26 @@ function drawSlip(el, isCurrent) {
   };
 
   box.oninput = (ev) => {
-    const s = ev.target.dataset.stake;
-    const n = ev.target.dataset.note;
-    if (s) {
-      slip.update(Number(s), { stake: ev.target.value }, { silent: true });
-      refreshNumbers(Number(s));
-    } else if (n) {
-      slip.update(Number(n), { note: ev.target.value }, { silent: true });
+    const d = ev.target.dataset;
+    if (d.stake) {
+      slip.update(Number(d.stake), { stake: ev.target.value }, { silent: true });
+      refreshNumbers(Number(d.stake));
+    } else if (d.note) {
+      slip.update(Number(d.note), { note: ev.target.value }, { silent: true });
+    } else if (d.mstake) {
+      slip.setMulti({ stake: ev.target.value });
+      refreshNumbers(null);
+    } else if (d.mnote) {
+      slip.setMulti({ note: ev.target.value });
     }
   };
 
   box.onclick = (ev) => {
+    const mode = ev.target.closest('[data-mode]');
+    if (mode) {
+      slip.setMulti({ mode: mode.dataset.mode });
+      return drawSlip(el, isCurrent);
+    }
     const r = ev.target.closest('[data-remove]');
     if (r) {
       const id = Number(r.dataset.remove);
@@ -378,6 +448,13 @@ function drawSlip(el, isCurrent) {
       slip.update(id, { stake: q.dataset.v }, { silent: true });
       box.querySelector(`[data-stake="${id}"]`).value = q.dataset.v;
       refreshNumbers(id);
+      return;
+    }
+    const mq = ev.target.closest('[data-mquick]');
+    if (mq) {
+      slip.setMulti({ stake: mq.dataset.mquick });
+      box.querySelector('[data-mstake]').value = mq.dataset.mquick;
+      refreshNumbers(null);
     }
   };
 
@@ -389,24 +466,32 @@ function drawSlip(el, isCurrent) {
 async function placeBets(el, isCurrent) {
   // Quote del momento esatto in cui premi "Scommetti".
   const now = Date.now();
+  const multi = isMulti();
   for (const i of slip.getSlip()) {
     const hit = optIndex.get(i.option_id);
     if (!hit || !hit.m.active || isClosed(hit.o, now)) slip.update(i.option_id, { unavailable: true }, { silent: true });
     else slip.update(i.option_id, { odds: currentOdds(hit.o, now) }, { silent: true });
   }
   const items = slip.getSlip().filter((i) => !i.unavailable);
-  if (!items.length) {
+  if (!items.length || (multi && items.length < 2)) {
     toast('Le selezioni della schedina non sono più disponibili', 'error');
     return drawSlip(el, isCurrent);
   }
-  const payload = items.map((i) => ({
-    option_id: i.option_id,
-    stake: parseInt(i.stake, 10),
-    expected_odds: i.odds,
-    note: i.note || null,
-  }));
 
-  const { data, error } = await supabase.rpc('place_bets', { p_selections: payload });
+  const { data, error } = multi
+    ? await supabase.rpc('place_multiple', {
+      p_legs: items.map((i) => ({ option_id: i.option_id, expected_odds: i.odds })),
+      p_stake: parseInt(slip.getMulti().stake, 10),
+      p_note: slip.getMulti().note || null,
+    })
+    : await supabase.rpc('place_bets', {
+      p_selections: items.map((i) => ({
+        option_id: i.option_id,
+        stake: parseInt(i.stake, 10),
+        expected_odds: i.odds,
+        note: i.note || null,
+      })),
+    });
   if (error) {
     toast(errMsg(error), 'error');
     // Se la quota è cambiata o un mercato è stato sospeso, ricarico tutto.
@@ -416,7 +501,8 @@ async function placeBets(el, isCurrent) {
   setBalance(data);
   // Tolgo dalla schedina solo quelle giocate; restano quelle non disponibili.
   items.forEach((i) => slip.remove(i.option_id));
+  if (multi) slip.setMulti({ note: '' });
   slipOpen = false;
-  toast(items.length === 1 ? 'Scommessa piazzata!' : `${items.length} scommesse piazzate!`);
+  toast(multi ? 'Multipla piazzata!' : items.length === 1 ? 'Scommessa piazzata!' : `${items.length} scommesse piazzate!`);
   await renderQuote(el, isCurrent, { silent: true });
 }

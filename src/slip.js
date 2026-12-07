@@ -4,7 +4,10 @@
 import { currentOdds, isClosed } from './odds.js';
 
 const KEY = 'schedina-v1';
+const MULTI_KEY = 'schedina-multipla-v1';
 export const MIN_STAKE = 20;
+export const MAX_LEGS = 10;
+export const MAX_TOTAL_ODDS = 500;
 
 let items = load();
 const listeners = new Set();
@@ -20,6 +23,23 @@ function save() {
   localStorage.setItem(KEY, JSON.stringify(items));
   listeners.forEach((fn) => fn(items));
 }
+
+// Modalità della schedina e dati della multipla (puntata unica e nota).
+let multi = loadMulti();
+function loadMulti() {
+  try {
+    return { mode: 'singole', stake: MIN_STAKE, note: '', ...JSON.parse(localStorage.getItem(MULTI_KEY)) };
+  } catch {
+    return { mode: 'singole', stake: MIN_STAKE, note: '' };
+  }
+}
+export const getMulti = () => multi;
+export function setMulti(patch) {
+  multi = { ...multi, ...patch };
+  localStorage.setItem(MULTI_KEY, JSON.stringify(multi));
+}
+/** Quota totale della multipla: prodotto delle quote, a 2 decimali. */
+export const multiOdds = (list) => Math.round(list.reduce((p, i) => p * Number(i.odds), 1) * 100) / 100;
 
 export const onSlipChange = (fn) => listeners.add(fn);
 export const getSlip = () => items;
@@ -47,6 +67,7 @@ export function remove(optionId) {
 
 export function clear() {
   items = [];
+  setMulti({ note: '' });
   save();
 }
 

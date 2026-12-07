@@ -356,3 +356,18 @@ body.has-slip #toast { bottom: calc(var(--tabbar-h) + var(--safe-b) + 80px); }
 .check { display: flex; gap: 8px; align-items: flex-start; font-size: .85rem; margin: 0; }
 .check input { width: auto; margin: 3px 0 0; flex: none; }
 .add-opt .slot-grid { grid-column: 1 / -1; order: 1; }
+
+/* Multiple */
+.slip-mode { margin-bottom: 10px; }
+.slip-item.compact { padding: 8px 12px; margin-bottom: 6px; }
+.multi-stake { border-color: var(--accent); }
+.legs { list-style: none; margin: 8px 0 0; padding: 0; }
+.leg { border-top: 1px solid var(--line); padding: 8px 0; }
+.leg-head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.leg .bet-char { font-size: .75rem; }
+.leg-market { font-size: .85rem; color: var(--muted); }
+.leg-opt { font-weight: 600; }
+.leg .status { font-size: .7rem; }
+.leg .actions { margin-top: 6px; }
+.leg .btn { padding: 6px 10px; font-size: .8rem; }
+.leg.void { opacity: .55; }

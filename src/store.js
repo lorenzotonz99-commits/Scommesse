@@ -32,13 +32,15 @@ export async function loadProfile() {
 export async function refreshPendingCount() {
   const uid = store.session?.user?.id;
   if (!uid) return;
-  const { count } = await supabase
-    .from('bets')
+  const pending = (table) => supabase
+    .from(table)
     .select('id', { count: 'exact', head: true })
     .eq('status', 'aperta')
     .not('proposed_outcome', 'is', null)
     .neq('proposed_by', uid);
-  store.pendingCount = count || 0;
+  // singole + selezioni delle multiple
+  const [bets, legs] = await Promise.all([pending('bets'), pending('bet_legs')]);
+  store.pendingCount = (bets.count || 0) + (legs.count || 0);
   emit();
 }
 

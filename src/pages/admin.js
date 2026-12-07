@@ -1,6 +1,7 @@
 import { supabase } from '../supabase.js';
 import { store } from '../store.js';
 import { esc, fmt, fmtOdds, toast, errMsg, busy, loading, emptyState } from '../ui.js';
+import { isLive, isClosed, currentOdds, fmtTime } from '../odds.js';
 
 const openChars = new Set(); // personaggi aperti in questa pagina
 
@@ -14,7 +15,7 @@ export async function renderAdmin(el, isCurrent) {
   const [cRes, mRes, pRes] = await Promise.all([
     supabase.from('characters').select('id, name').order('created_at').order('id'),
     supabase.from('markets')
-      .select('id, character_id, title, kind, active, sort_order, market_options(id, label, odds, sort_order)')
+      .select('id, character_id, title, kind, active, sort_order, market_options(id, label, odds, odds_end, ramp_from, ramp_to, closes_at, sort_order)')
       .order('sort_order').order('id'),
     supabase.from('profiles').select('id, display_name, is_admin, balance').order('created_at'),
   ]);
@@ -104,6 +105,17 @@ export async function renderAdmin(el, isCurrent) {
       });
     }
   };
+
+  // Campi data/ora vuoti: al primo tocco propongo oggi, all'orario attuale (arrotondato a 5 min).
+  if (!el.dataset.autofill) {
+    el.dataset.autofill = '1'; // un solo listener, anche ricaricando la pagina
+    el.addEventListener('focusin', (ev) => {
+      const inp = ev.target;
+      if (!inp.matches?.('input[data-autofill]') || inp.value) return;
+      const d = new Date(Math.ceil(Date.now() / 300_000) * 300_000);
+      inp.value = toLocalInput(d.toISOString());
+    });
+  }
 
   // ---- Clic: personaggi, mercati, giocatori ----
   el.onclick = async (ev) => {
@@ -202,6 +214,43 @@ export async function renderAdmin(el, isCurrent) {
           break;
         }
 
+        case 'live-toggle': {
+          const panel = card.querySelector(`[data-live-panel="${btn.dataset.opt}"]`);
+          panel.hidden = !panel.hidden;
+          return;
+        }
+
+        case 'live-save': {
+          const optId = Number(btn.dataset.opt);
+          const panel = card.querySelector(`[data-live-panel="${optId}"]`);
+          const val = (n) => panel.querySelector(`[name=${n}]`).value.trim();
+          const endRaw = val('odds_end').replace(',', '.');
+          const from = val('ramp_from');
+          const to = val('ramp_to');
+          const close = val('closes_at');
+          const anyRamp = endRaw || from || to;
+          const patch = { odds_end: null, ramp_from: null, ramp_to: null, closes_at: close ? toIso(close) : null };
+          if (anyRamp) {
+            const end = Number(endRaw);
+            if (!(end > 1)) return toast('Quota finale: deve essere maggiore di 1', 'error');
+            if (!from || !to) return toast('Indica sia "dalle" sia "alle"', 'error');
+            if (toIso(to) <= toIso(from)) return toast('"Alle" deve essere dopo "dalle"', 'error');
+            Object.assign(patch, { odds_end: end, ramp_from: toIso(from), ramp_to: toIso(to) });
+          }
+          if (!anyRamp && !close) return toast('Compila la quota finale con gli orari, oppure l’orario di chiusura', 'error');
+          ({ error } = await supabase.from('market_options').update(patch).eq('id', optId));
+          if (!error) toast('Impostazioni live salvate');
+          break;
+        }
+
+        case 'live-clear': {
+          ({ error } = await supabase.from('market_options')
+            .update({ odds_end: null, ramp_from: null, ramp_to: null, closes_at: null })
+            .eq('id', Number(btn.dataset.opt)));
+          if (!error) toast('Quota di nuovo fissa, nessuna chiusura');
+          break;
+        }
+
         case 'rename': {
           const title = prompt('Nuovo titolo del mercato', market.title);
           if (title == null || title.trim().length < 2) return;
@@ -273,13 +322,7 @@ function marketAdminCard(m) {
         <button class="btn small ghost" data-act="rename">Rinomina</button>
       </div>
       <ul class="opt-edit">
-        ${m.market_options.map((o) => `
-          <li>
-            <span class="opt-name">${esc(o.label)}</span>
-            <input type="number" inputmode="decimal" step="0.01" min="1.01" value="${fmtOdds(o.odds).replace(',', '.')}" data-odds="${o.id}" aria-label="Quota ${esc(o.label)}" />
-            <button class="btn small primary" data-act="save-odds" data-opt="${o.id}">Salva</button>
-            <button class="icon-btn" data-act="del-opt" data-opt="${o.id}" aria-label="Elimina opzione">✕</button>
-          </li>`).join('') || '<li class="hint">Nessuna opzione: il mercato non è visibile ai giocatori.</li>'}
+        ${m.market_options.map(optionAdminRow).join('') || '<li class="hint">Nessuna opzione: il mercato non è visibile ai giocatori.</li>'}
       </ul>
       <div class="add-opt">
         <input name="new-label" maxlength="60" placeholder="Nuova opzione" />
@@ -287,4 +330,59 @@ function marketAdminCard(m) {
         <button class="btn small" data-act="add-opt">Aggiungi</button>
       </div>
     </article>`;
+}
+
+/** ISO → valore per <input type="datetime-local"> (ora del telefono). */
+function toLocalInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+const toIso = (local) => new Date(local).toISOString();
+
+function liveSummary(o) {
+  const parts = [];
+  if (isLive(o)) {
+    parts.push(`${fmtOdds(o.odds)} → ${fmtOdds(o.odds_end)} dalle ${fmtTime(o.ramp_from)} alle ${fmtTime(o.ramp_to)}`);
+    parts.push(`ora ${fmtOdds(currentOdds(o))}`);
+  }
+  if (o.closes_at) parts.push(isClosed(o) ? 'chiusa' : `chiude ${fmtTime(o.closes_at)}`);
+  return parts.join(' · ');
+}
+
+function optionAdminRow(o) {
+  const live = isLive(o) || o.closes_at;
+  return `
+    <li>
+      <span class="opt-name">${esc(o.label)}</span>
+      <input type="number" inputmode="decimal" step="0.01" min="1.01" value="${fmtOdds(o.odds).replace(',', '.')}" data-odds="${o.id}" aria-label="Quota ${esc(o.label)}" />
+      <button class="btn small primary" data-act="save-odds" data-opt="${o.id}">Salva</button>
+      <button class="icon-btn ${live ? 'on' : ''}" data-act="live-toggle" data-opt="${o.id}" aria-label="Quota live e chiusura">⏱</button>
+      <button class="icon-btn" data-act="del-opt" data-opt="${o.id}" aria-label="Elimina opzione">✕</button>
+      ${live ? `<small class="live-summary ${isClosed(o) ? 'closed' : ''}">⏱ ${esc(liveSummary(o))}</small>` : ''}
+    </li>
+    <li class="live-panel" data-live-panel="${o.id}" hidden>
+      <p class="hint">La quota parte da <strong>${fmtOdds(o.odds)}</strong> (quella a sinistra) e arriva alla quota finale
+        cambiando da sola minuto per minuto tra “dalle” e “alle”. Tutto facoltativo: puoi anche mettere solo la chiusura.</p>
+      <div class="live-grid">
+        <label>Quota finale
+          <input name="odds_end" type="number" inputmode="decimal" step="0.01" min="1.01"
+            value="${o.odds_end != null ? fmtOdds(o.odds_end).replace(',', '.') : ''}" />
+        </label>
+        <label>Chiude alle
+          <input name="closes_at" type="datetime-local" value="${toLocalInput(o.closes_at)}" data-autofill />
+        </label>
+        <label>Dalle
+          <input name="ramp_from" type="datetime-local" value="${toLocalInput(o.ramp_from)}" data-autofill />
+        </label>
+        <label>Alle
+          <input name="ramp_to" type="datetime-local" value="${toLocalInput(o.ramp_to)}" data-autofill />
+        </label>
+      </div>
+      <div class="ma-tools">
+        <button class="btn small primary" data-act="live-save" data-opt="${o.id}">Salva live</button>
+        ${live ? `<button class="btn small ghost" data-act="live-clear" data-opt="${o.id}">Togli live</button>` : ''}
+      </div>
+    </li>`;
 }

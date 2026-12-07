@@ -1,6 +1,8 @@
 // Schedina: elenco di selezioni, salvato nel browser.
 // Ogni selezione diventerà una scommessa singola.
 
+import { currentOdds, isClosed } from './odds.js';
+
 const KEY = 'schedina-v1';
 export const MIN_STAKE = 20;
 
@@ -60,11 +62,11 @@ export function syncWithMarkets(markets) {
   let changed = false;
   items = items.map((i) => {
     const hit = byId.get(i.option_id);
-    if (!hit || !hit.m.active) {
+    if (!hit || !hit.m.active || isClosed(hit.o)) {
       if (!i.unavailable) changed = true;
       return { ...i, unavailable: true };
     }
-    const odds = Number(hit.o.odds);
+    const odds = currentOdds(hit.o);
     if (odds !== Number(i.odds) || i.unavailable) {
       changed = true;
       return { ...i, odds, oddsChanged: odds !== Number(i.odds) ? true : i.oddsChanged, unavailable: false };

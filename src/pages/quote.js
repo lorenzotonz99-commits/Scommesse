@@ -1,23 +1,47 @@
 import { supabase } from '../supabase.js';
 import { store, setBalance } from '../store.js';
 import * as slip from '../slip.js';
+import { currentOdds, isClosed, trend, closingText } from '../odds.js';
 import { esc, fmt, fmtOdds, toast, errMsg, busy, loading, emptyState, potentialWin } from '../ui.js';
 
 let slipOpen = false;
 const openChars = new Set(); // personaggi aperti (resta mentre navighi)
+let liveTimer = null;
+let optIndex = new Map(); // option_id → { o, m } con i dati più recenti
 
-export async function renderQuote(el, isCurrent) {
-  loading(el);
-  const data = await fetchData();
+const TICK_MS = 15_000; // ricalcolo quote sullo schermo
+const REFETCH_EVERY = 2; // ogni 2 tick (30 s) ricarico dal database
+
+/** Mercati attivi con le sole opzioni ancora aperte. */
+function visibleMarkets(markets, now = Date.now()) {
+  return markets
+    .filter((m) => m.active)
+    .map((m) => ({ ...m, market_options: m.market_options.filter((o) => !isClosed(o, now)) }))
+    .filter((m) => m.market_options.length);
+}
+
+/** Cosa c'è sullo schermo (se cambia, si ridisegna la pagina). */
+const signature = (characters, visible) =>
+  JSON.stringify([
+    characters.map((c) => [c.id, c.name]),
+    visible.map((m) => [m.id, m.character_id, m.title, m.kind, m.market_options.map((o) => [o.id, o.label])]),
+  ]);
+
+export async function renderQuote(el, isCurrent, { silent = false } = {}) {
+  clearInterval(liveTimer);
+  if (!silent) loading(el);
+  const data = await fetchData(silent);
   if (!isCurrent()) return;
   if (!data) {
-    el.innerHTML = emptyState('Impossibile caricare le quote.');
+    if (!silent) el.innerHTML = emptyState('Impossibile caricare le quote.');
     return;
   }
   const { characters, markets } = data;
+  indexOptions(markets);
 
   slip.syncWithMarkets(markets);
-  const visible = markets.filter((m) => m.active && m.market_options.length);
+  const visible = visibleMarkets(markets);
+  const sig = signature(characters, visible);
   // Solo i personaggi con almeno un mercato giocabile.
   const groups = characters
     .map((c) => ({ ...c, markets: visible.filter((m) => m.character_id === c.id) }))
@@ -43,8 +67,10 @@ export async function renderQuote(el, isCurrent) {
     }
     const b = ev.target.closest('[data-opt]');
     if (!b) return;
-    const m = visible.find((x) => x.id === Number(b.dataset.market));
-    const o = m.market_options.find((x) => x.id === Number(b.dataset.opt));
+    const hit = optIndex.get(Number(b.dataset.opt));
+    if (!hit) return;
+    const { o, m } = hit;
+    if (isClosed(o)) return renderQuote(el, isCurrent, { silent: true });
     const c = characters.find((x) => x.id === m.character_id);
     slip.toggle({
       option_id: o.id,
@@ -52,7 +78,7 @@ export async function renderQuote(el, isCurrent) {
       market_title: m.title,
       option_label: o.label,
       kind: m.kind,
-      odds: Number(o.odds),
+      odds: currentOdds(o),
     });
     b.classList.toggle('selected', slip.inSlip(o.id));
     refreshCount(b.closest('.character'));
@@ -60,20 +86,83 @@ export async function renderQuote(el, isCurrent) {
   });
 
   drawSlip(el, isCurrent);
+
+  // ---- Aggiornamento automatico ----
+  let ticks = 0;
+  const timer = setInterval(async () => {
+    if (!isCurrent() || !el.querySelector('.markets')) return clearInterval(timer);
+    ticks += 1;
+    if (ticks % REFETCH_EVERY === 0) {
+      const fresh = await fetchData(true);
+      if (!isCurrent()) return clearInterval(timer);
+      if (fresh) {
+        indexOptions(fresh.markets);
+        if (signature(fresh.characters, visibleMarkets(fresh.markets)) !== sig) {
+          clearInterval(timer);
+          return renderQuote(el, isCurrent, { silent: true });
+        }
+      }
+    }
+    liveTick(el, isCurrent, timer);
+  }, TICK_MS);
+  liveTimer = timer;
 }
 
-async function fetchData() {
+function indexOptions(markets) {
+  optIndex = new Map();
+  markets.forEach((m) => m.market_options.forEach((o) => optIndex.set(o.id, { o, m })));
+}
+
+/** Aggiorna quote, frecce e chiusure sullo schermo senza ridisegnare. */
+function liveTick(el, isCurrent, timer) {
+  const now = Date.now();
+  for (const b of el.querySelectorAll('.opt[data-opt]')) {
+    const hit = optIndex.get(Number(b.dataset.opt));
+    if (!hit) continue;
+    if (isClosed(hit.o, now)) {
+      // un'opzione si è appena chiusa: ridisegno la pagina
+      clearInterval(timer);
+      return renderQuote(el, isCurrent, { silent: true });
+    }
+    b.querySelector('[data-odds-val]').textContent = fmtOdds(currentOdds(hit.o, now));
+    b.querySelector('[data-trend]').outerHTML = trendHtml(hit.o, now);
+    b.querySelector('[data-close]').outerHTML = closeHtml(hit.o, now);
+  }
+
+  // Schedina: quote del momento e selezioni scadute
+  let structural = false;
+  let numbers = false;
+  for (const i of slip.getSlip()) {
+    const hit = optIndex.get(i.option_id);
+    const unavailable = !hit || !hit.m.active || isClosed(hit.o, now);
+    if (unavailable !== Boolean(i.unavailable)) {
+      slip.update(i.option_id, { unavailable }, { silent: true });
+      structural = true;
+      continue;
+    }
+    if (unavailable) continue;
+    const odds = currentOdds(hit.o, now);
+    if (odds !== Number(i.odds)) {
+      slip.update(i.option_id, { odds, oddsChanged: true }, { silent: true });
+      numbers = true;
+    }
+  }
+  if (structural) drawSlip(el, isCurrent);
+  else if (numbers) refreshSlipOdds(el);
+}
+
+async function fetchData(quiet = false) {
   const [cRes, mRes] = await Promise.all([
     supabase.from('characters').select('id, name').order('created_at').order('id'),
     supabase
       .from('markets')
-      .select('id, character_id, title, kind, active, sort_order, market_options(id, label, odds, sort_order)')
+      .select('id, character_id, title, kind, active, sort_order, market_options(id, label, odds, odds_end, ramp_from, ramp_to, closes_at, sort_order)')
       .order('sort_order')
       .order('id'),
   ]);
   const error = cRes.error || mRes.error;
   if (error) {
-    toast(errMsg(error), 'error');
+    if (!quiet) toast(errMsg(error), 'error');
     return null;
   }
   mRes.data.forEach((m) => m.market_options.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id));
@@ -114,6 +203,21 @@ function characterBlock(c) {
     </section>`;
 }
 
+function trendHtml(o, now = Date.now()) {
+  const t = trend(o, now);
+  if (!t) return '<span data-trend hidden></span>';
+  return t === 'up'
+    ? '<span data-trend class="trend up" title="La quota sta salendo">▲</span>'
+    : '<span data-trend class="trend down" title="La quota sta scendendo">▼</span>';
+}
+
+function closeHtml(o, now = Date.now()) {
+  const txt = closingText(o, now);
+  if (!txt) return '<span data-close hidden></span>';
+  const soon = Date.parse(o.closes_at) - now < 10 * 60_000;
+  return `<span data-close class="opt-close ${soon ? 'soon' : ''}">⏱ ${esc(txt)}</span>`;
+}
+
 function marketCard(m) {
   return `
     <article class="card market">
@@ -123,10 +227,27 @@ function marketCard(m) {
           <button type="button" class="opt ${slip.inSlip(o.id) ? 'selected' : ''}"
             data-market="${m.id}" data-opt="${o.id}">
             <span class="opt-label">${esc(o.label)}</span>
-            <span class="opt-odds">${fmtOdds(o.odds)}</span>
+            <span class="opt-odds"><span data-odds-val>${fmtOdds(currentOdds(o))}</span>${trendHtml(o)}</span>
+            ${closeHtml(o)}
           </button>`).join('')}
       </div>
     </article>`;
+}
+
+/** Aggiorna solo i numeri della schedina (non tocca i campi in cui stai scrivendo). */
+function refreshSlipOdds(el) {
+  const box = el.querySelector('#slip');
+  if (!box || !box.innerHTML) return;
+  for (const i of slip.getSlip()) {
+    const oddsEl = box.querySelector(`[data-slip-odds="${i.option_id}"]`);
+    if (oddsEl) oddsEl.textContent = `@ ${fmtOdds(i.odds)}`;
+    const tag = box.querySelector(`[data-changed="${i.option_id}"]`);
+    if (tag) tag.hidden = !i.oddsChanged;
+    const w = box.querySelector(`[data-win="${i.option_id}"]`);
+    if (w) w.textContent = fmt(potentialWin(i.stake, i.odds));
+  }
+  const t = totals();
+  box.querySelector('#slip-win-total').textContent = fmt(t.win);
 }
 
 function totals() {
@@ -162,9 +283,9 @@ function drawSlip(el, isCurrent) {
           <div class="slip-head">
             <div>
               <div class="slip-market">${i.character_name ? `<strong>${esc(i.character_name)}</strong> · ` : ''}${esc(i.market_title)}</div>
-              <div class="slip-opt">${esc(i.option_label)} <span class="odds">@ ${fmtOdds(i.odds)}</span>
-                ${i.oddsChanged ? '<span class="tag warn">quota aggiornata</span>' : ''}
-                ${i.unavailable ? '<span class="tag warn">non disponibile</span>' : ''}
+              <div class="slip-opt">${esc(i.option_label)} <span class="odds" data-slip-odds="${i.option_id}">@ ${fmtOdds(i.odds)}</span>
+                <span class="tag warn" data-changed="${i.option_id}" ${i.oddsChanged && !i.unavailable ? '' : 'hidden'}>quota aggiornata</span>
+                ${i.unavailable ? '<span class="tag warn">chiusa / non disponibile</span>' : ''}
               </div>
             </div>
             <button type="button" class="icon-btn" data-remove="${i.option_id}" aria-label="Rimuovi">✕</button>
@@ -265,7 +386,18 @@ function drawSlip(el, isCurrent) {
 }
 
 async function placeBets(el, isCurrent) {
+  // Quote del momento esatto in cui premi "Scommetti".
+  const now = Date.now();
+  for (const i of slip.getSlip()) {
+    const hit = optIndex.get(i.option_id);
+    if (!hit || !hit.m.active || isClosed(hit.o, now)) slip.update(i.option_id, { unavailable: true }, { silent: true });
+    else slip.update(i.option_id, { odds: currentOdds(hit.o, now) }, { silent: true });
+  }
   const items = slip.getSlip().filter((i) => !i.unavailable);
+  if (!items.length) {
+    toast('Le selezioni della schedina non sono più disponibili', 'error');
+    return drawSlip(el, isCurrent);
+  }
   const payload = items.map((i) => ({
     option_id: i.option_id,
     stake: parseInt(i.stake, 10),
@@ -277,7 +409,7 @@ async function placeBets(el, isCurrent) {
   if (error) {
     toast(errMsg(error), 'error');
     // Se la quota è cambiata o un mercato è stato sospeso, ricarico tutto.
-    if (/quota|sospeso|non trovata/i.test(error.message || '')) await renderQuote(el, isCurrent);
+    if (/quota|sospeso|non trovata|chiuse/i.test(error.message || '')) await renderQuote(el, isCurrent, { silent: true });
     return;
   }
   setBalance(data);
@@ -285,5 +417,5 @@ async function placeBets(el, isCurrent) {
   items.forEach((i) => slip.remove(i.option_id));
   slipOpen = false;
   toast(items.length === 1 ? 'Scommessa piazzata!' : `${items.length} scommesse piazzate!`);
-  await renderQuote(el, isCurrent);
+  await renderQuote(el, isCurrent, { silent: true });
 }

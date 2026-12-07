@@ -1,7 +1,7 @@
 import { supabase } from '../supabase.js';
 import { store, setBalance } from '../store.js';
 import * as slip from '../slip.js';
-import { currentOdds, isClosed, trend, closingText } from '../odds.js';
+import { currentOdds, isClosed, trend, closingText, linkOptions } from '../odds.js';
 import { esc, fmt, fmtOdds, toast, errMsg, busy, loading, emptyState, potentialWin } from '../ui.js';
 
 let slipOpen = false;
@@ -156,7 +156,7 @@ async function fetchData(quiet = false) {
     supabase.from('characters').select('id, name').order('created_at').order('id'),
     supabase
       .from('markets')
-      .select('id, character_id, title, kind, active, sort_order, market_options(id, label, odds, odds_end, ramp_from, ramp_to, closes_at, sort_order)')
+      .select('id, character_id, title, kind, active, timed, sort_order, market_options(id, label, odds, odds_end, ramp_from, ramp_to, closes_at, slot_from, slot_to, sort_order)')
       .order('sort_order')
       .order('id'),
   ]);
@@ -166,6 +166,7 @@ async function fetchData(quiet = false) {
     return null;
   }
   mRes.data.forEach((m) => m.market_options.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id));
+  linkOptions(mRes.data);
   return { characters: cRes.data, markets: mRes.data };
 }
 
@@ -221,7 +222,7 @@ function closeHtml(o, now = Date.now()) {
 function marketCard(m) {
   return `
     <article class="card market">
-      <h3>${esc(m.title)} ${m.kind === 'speciale' ? '<span class="tag special">Speciale</span>' : ''}</h3>
+      <h3>${esc(m.title)} ${m.kind === 'speciale' ? '<span class="tag special">Speciale</span>' : ''}${m.timed ? ' <span class="tag">⏱ a orario</span>' : ''}</h3>
       <div class="options">
         ${m.market_options.map((o) => `
           <button type="button" class="opt ${slip.inSlip(o.id) ? 'selected' : ''}"

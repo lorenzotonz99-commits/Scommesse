@@ -351,3 +351,8 @@ body.has-slip #toast { bottom: calc(var(--tabbar-h) + var(--safe-b) + 80px); }
 .live-grid label { margin: 0; font-size: .78rem; }
 .live-grid input { width: 100%; min-width: 0; padding: 8px; font-size: 16px; }
 .opt-edit .live-grid input { width: 100%; }
+
+/* Mercati a orario */
+.check { display: flex; gap: 8px; align-items: flex-start; font-size: .85rem; margin: 0; }
+.check input { width: auto; margin: 3px 0 0; flex: none; }
+.add-opt .slot-grid { grid-column: 1 / -1; order: 1; }

@@ -28,6 +28,7 @@ Stack: Vite + JavaScript, Supabase (database + login), Netlify (hosting) collega
    3. `supabase/03_seed.sql` ← solo una volta (crea i mercati iniziali)
    4. `supabase/04_personaggi.sql` (personaggi: assegna i mercati iniziali a SELLA)
    5. `supabase/05_quote_live.sql` (quote che cambiano con l'orario e chiusura automatica)
+   6. `supabase/06_mercati_orario.sql` (mercati a orario, es. "A che ora arriva")
 3. **Authentication → Sign In / Providers → Email**: deve essere attivo.
    - Tra amici è più comodo **disattivare "Confirm email"**: ci si registra e si entra subito.
    - Se la lasci attiva, ognuno riceve una mail di conferma: in quel caso imposta bene gli URL (punto 4 della sezione Netlify).
@@ -113,6 +114,7 @@ Consiglio: sul telefono apri il sito e usa "Aggiungi a schermata Home" per averl
 
 - **Personaggi**: ogni mercato appartiene a un personaggio (es. SELLA). Nella pagina Quote si tocca un nome e si apre la tendina con i suoi mercati.
 - **Quote live**: in Gestisci, il tasto ⏱ di un'opzione imposta quota finale, "dalle"/"alle" e "chiude alle". La quota cambia da sola minuto per minuto e l'opzione si chiude da sola; lo schermo si aggiorna senza ricaricare.
+- **Mercati a orario**: spuntando "A orario" quando crei un mercato, ogni opzione è una fascia ("dalle"/"alle", vuoto = "in poi") con la sua quota iniziale. Il tempo che passa consuma le fasce: quella in corso sale, quelle future scendono. Ogni fascia chiude da sola N minuti prima della fine (di base 2), quella "in poi" quando inizia.
 - **Gestisci quote** (solo admin): crea personaggi (nascono vuoti), crea mercati dentro ogni personaggio, aggiungi/elimina opzioni, cambia quote, sospendi/riattiva, rinomina, nomina admin.
   Le scommesse già fatte mantengono la quota del momento.
 - Per azzerare tutto (es. nuova stagione): nello SQL Editor
@@ -125,7 +127,8 @@ supabase/01_schema.sql     tabelle, vincoli, sicurezza (RLS)
 supabase/02_functions.sql  registrazione, scommesse, esiti, ricariche, classifica
 supabase/03_seed.sql       mercati iniziali
 supabase/04_personaggi.sql personaggi (SELLA, ...)
-supabase/05_quote_live.sql quote live, chiusure e piazzamento scommesse
+supabase/05_quote_live.sql quote live e chiusure
+supabase/06_mercati_orario.sql mercati a orario e piazzamento scommesse
 src/odds.js                formula delle quote live (uguale a quella del database)
 src/main.js                avvio, login, barra di navigazione
 src/pages/*.js             Quote, Scommesse, Classifica, Profilo, Gestisci quote

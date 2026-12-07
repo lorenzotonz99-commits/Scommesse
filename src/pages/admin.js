@@ -1,7 +1,7 @@
 import { supabase } from '../supabase.js';
 import { store } from '../store.js';
 import { esc, fmt, fmtOdds, toast, errMsg, busy, loading, emptyState } from '../ui.js';
-import { isLive, isClosed, currentOdds, fmtTime } from '../odds.js';
+import { isLive, isClosed, currentOdds, fmtTime, linkOptions } from '../odds.js';
 
 const openChars = new Set(); // personaggi aperti in questa pagina
 
@@ -15,7 +15,7 @@ export async function renderAdmin(el, isCurrent) {
   const [cRes, mRes, pRes] = await Promise.all([
     supabase.from('characters').select('id, name').order('created_at').order('id'),
     supabase.from('markets')
-      .select('id, character_id, title, kind, active, sort_order, market_options(id, label, odds, odds_end, ramp_from, ramp_to, closes_at, sort_order)')
+      .select('id, character_id, title, kind, active, timed, close_before_min, sort_order, market_options(id, label, odds, odds_end, ramp_from, ramp_to, closes_at, slot_from, slot_to, sort_order)')
       .order('sort_order').order('id'),
     supabase.from('profiles').select('id, display_name, is_admin, balance').order('created_at'),
   ]);
@@ -29,6 +29,7 @@ export async function renderAdmin(el, isCurrent) {
   const characters = cRes.data;
   const markets = mRes.data;
   markets.forEach((m) => m.market_options.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id));
+  linkOptions(markets);
   const players = pRes.data;
   const reload = () => renderAdmin(el, isCurrent);
   if (characters.length === 1) openChars.add(characters[0].id);
@@ -85,22 +86,23 @@ export async function renderAdmin(el, isCurrent) {
       const characterId = Number(form.dataset.newMarket);
       const title = form.elements.title.value.trim();
       const kind = form.elements.kind.value;
+      const timed = form.elements.timed.checked;
       const oddsRaw = form.elements.odds.value.trim().replace(',', '.');
       const odds = oddsRaw === '' ? null : Number(oddsRaw);
       if (title.length < 2) return toast('Titolo troppo corto', 'error');
-      if (odds !== null && !(odds > 1)) return toast('La quota deve essere maggiore di 1', 'error');
+      if (!timed && odds !== null && !(odds > 1)) return toast('La quota deve essere maggiore di 1', 'error');
 
       return busy(submitBtn, async () => {
         const maxOrder = Math.max(0, ...markets.map((m) => m.sort_order));
         const { data, error } = await supabase.from('markets')
-          .insert({ character_id: characterId, title, kind, sort_order: maxOrder + 10 }).select('id').single();
+          .insert({ character_id: characterId, title, kind, timed, sort_order: maxOrder + 10 }).select('id').single();
         if (error) return toast(errMsg(error), 'error');
-        if (odds !== null) {
+        if (!timed && odds !== null) {
           const r = await supabase.from('market_options')
             .insert({ market_id: data.id, label: 'Sì', odds, sort_order: 1 });
           if (r.error) toast(errMsg(r.error), 'error');
         }
-        toast('Mercato creato');
+        toast(timed ? 'Mercato a orario creato: ora aggiungi le fasce' : 'Mercato creato');
         await reload();
       });
     }
@@ -207,9 +209,15 @@ export async function renderAdmin(el, isCurrent) {
           const v = Number(card.querySelector('input[name=new-odds]').value.replace(',', '.'));
           if (!label) return toast('Scrivi il nome dell’opzione', 'error');
           if (!(v > 1)) return toast('La quota deve essere maggiore di 1', 'error');
+          const row = { market_id: marketId, label, odds: v };
+          if (market.timed) {
+            const slot = readSlot(card.querySelector('.add-opt'), 'new-from', 'new-to');
+            if (slot.error) return toast(slot.error, 'error');
+            Object.assign(row, slot.value);
+          }
           const maxOrder = Math.max(0, ...market.market_options.map((o) => o.sort_order));
           ({ error } = await supabase.from('market_options')
-            .insert({ market_id: marketId, label, odds: v, sort_order: maxOrder + 1 }));
+            .insert({ ...row, sort_order: maxOrder + 1 }));
           if (!error) toast('Opzione aggiunta');
           break;
         }
@@ -240,6 +248,26 @@ export async function renderAdmin(el, isCurrent) {
           if (!anyRamp && !close) return toast('Compila la quota finale con gli orari, oppure l’orario di chiusura', 'error');
           ({ error } = await supabase.from('market_options').update(patch).eq('id', optId));
           if (!error) toast('Impostazioni live salvate');
+          break;
+        }
+
+        case 'slot-save': {
+          const optId = Number(btn.dataset.opt);
+          const panel = card.querySelector(`[data-live-panel="${optId}"]`);
+          const slot = readSlot(panel, 'slot_from', 'slot_to');
+          if (slot.error) return toast(slot.error, 'error');
+          ({ error } = await supabase.from('market_options').update(slot.value).eq('id', optId));
+          if (!error) toast('Fascia salvata');
+          break;
+        }
+
+        case 'close-before': {
+          const v = prompt('Quanti minuti prima della fine della fascia si chiudono le scommesse?', market.close_before_min);
+          if (v == null) return;
+          const n = Number(v);
+          if (!Number.isInteger(n) || n < 0 || n > 120) return toast('Scrivi un numero di minuti tra 0 e 120', 'error');
+          ({ error } = await supabase.from('markets').update({ close_before_min: n }).eq('id', marketId));
+          if (!error) toast('Chiusure ricalcolate');
           break;
         }
 
@@ -300,8 +328,10 @@ function characterAdminBlock(c, list) {
               <input name="odds" type="number" inputmode="decimal" step="0.01" min="1.01"
                 placeholder="Quota “Sì” (facolt.)" />
             </div>
+            <label class="check"><input type="checkbox" name="timed" />
+              <span>A orario (es. “A che ora arriva”): ogni opzione è una fascia oraria e le quote cambiano da sole</span></label>
             <button class="btn primary block" type="submit">Crea mercato</button>
-            <p class="hint">Se indichi la quota viene creata subito l’opzione “Sì” (comodo per le speciali). Le altre opzioni le aggiungi dopo.</p>
+            <p class="hint">Se indichi la quota viene creata subito l’opzione “Sì” (comodo per le speciali; non vale per i mercati a orario). Le altre opzioni le aggiungi dopo.</p>
           </form>
         </section>
         ${list.length ? list.map(marketAdminCard).join('') : '<p class="hint">Ancora nessun mercato.</p>'}
@@ -313,20 +343,28 @@ function marketAdminCard(m) {
   return `
     <article class="card market-admin ${m.active ? '' : 'suspended'}" data-market="${m.id}">
       <div class="ma-head">
-        <h3>${esc(m.title)}</h3>
+        <h3>${esc(m.title)} ${m.timed ? '<span class="tag">⏱ a orario</span>' : ''}</h3>
         <span class="status ${m.active ? 'open' : 'annullata'}">${m.active ? 'Attivo' : 'Sospeso'}</span>
       </div>
       <div class="ma-tools">
         <button class="btn small ${m.active ? 'lose' : 'win'}" data-act="toggle">${m.active ? 'Sospendi' : 'Riattiva'}</button>
         <button class="btn small ghost" data-act="kind">${m.kind === 'speciale' ? 'Speciale' : 'Singola'} ⇄</button>
         <button class="btn small ghost" data-act="rename">Rinomina</button>
+        ${m.timed ? `<button class="btn small ghost" data-act="close-before">Chiude ${m.close_before_min} min prima</button>` : ''}
       </div>
+      ${m.timed ? `<p class="hint">Ogni opzione è una fascia: “dalle” e “alle” (lascia vuoto “alle” per “in poi”).
+        Le quote cambiano da sole col passare del tempo; ogni fascia chiude ${m.close_before_min} min prima della fine, quella “in poi” quando inizia.</p>` : ''}
       <ul class="opt-edit">
-        ${m.market_options.map(optionAdminRow).join('') || '<li class="hint">Nessuna opzione: il mercato non è visibile ai giocatori.</li>'}
+        ${m.market_options.map(m.timed ? timedOptionRow : optionAdminRow).join('') || '<li class="hint">Nessuna opzione: il mercato non è visibile ai giocatori.</li>'}
       </ul>
       <div class="add-opt">
         <input name="new-label" maxlength="60" placeholder="Nuova opzione" />
         <input name="new-odds" type="number" inputmode="decimal" step="0.01" min="1.01" placeholder="Quota" />
+        ${m.timed ? `
+        <div class="live-grid slot-grid">
+          <label>Dalle <input name="new-from" type="datetime-local" value="${toLocalInput(lastSlotEnd(m))}" data-autofill /></label>
+          <label>Alle <small class="hint">(vuoto = in poi)</small> <input name="new-to" type="datetime-local" /></label>
+        </div>` : ''}
         <button class="btn small" data-act="add-opt">Aggiungi</button>
       </div>
     </article>`;
@@ -349,6 +387,55 @@ function liveSummary(o) {
   }
   if (o.closes_at) parts.push(isClosed(o) ? 'chiusa' : `chiude ${fmtTime(o.closes_at)}`);
   return parts.join(' · ');
+}
+
+/** Legge "dalle"/"alle" di una fascia da un contenitore. */
+function readSlot(box, fromName, toName) {
+  const from = box.querySelector(`[name=${fromName}]`).value.trim();
+  const to = box.querySelector(`[name=${toName}]`).value.trim();
+  if (!from) return { error: 'Indica da che ora parte la fascia (“dalle”)' };
+  if (to && toIso(to) <= toIso(from)) return { error: '“Alle” deve essere dopo “dalle”' };
+  return { value: { slot_from: toIso(from), slot_to: to ? toIso(to) : null } };
+}
+
+/** Fine dell'ultima fascia: proposta come inizio della prossima. */
+function lastSlotEnd(m) {
+  const ends = m.market_options.map((o) => o.slot_to).filter(Boolean).sort();
+  return ends.length ? ends[ends.length - 1] : '';
+}
+
+function slotText(o) {
+  if (!o.slot_from) return 'fascia non impostata';
+  return o.slot_to ? `${fmtTime(o.slot_from)}–${fmtTime(o.slot_to)}` : `dalle ${fmtTime(o.slot_from)} in poi`;
+}
+
+function timedOptionRow(o) {
+  const parts = [slotText(o)];
+  if (o.slot_from) parts.push(`ora ${fmtOdds(currentOdds(o))}`);
+  if (o.closes_at) parts.push(isClosed(o) ? 'chiusa' : `chiude ${fmtTime(o.closes_at)}`);
+  return `
+    <li>
+      <span class="opt-name">${esc(o.label)}</span>
+      <input type="number" inputmode="decimal" step="0.01" min="1.01" value="${fmtOdds(o.odds).replace(',', '.')}" data-odds="${o.id}" aria-label="Quota iniziale ${esc(o.label)}" />
+      <button class="btn small primary" data-act="save-odds" data-opt="${o.id}">Salva</button>
+      <button class="icon-btn ${o.slot_from ? 'on' : ''}" data-act="live-toggle" data-opt="${o.id}" aria-label="Fascia oraria">⏱</button>
+      <button class="icon-btn" data-act="del-opt" data-opt="${o.id}" aria-label="Elimina opzione">✕</button>
+      <small class="live-summary ${isClosed(o) ? 'closed' : ''}">⏱ ${esc(parts.join(' · '))}</small>
+    </li>
+    <li class="live-panel" data-live-panel="${o.id}" hidden>
+      <p class="hint">Quota iniziale <strong>${fmtOdds(o.odds)}</strong> (quella a sinistra). Lascia vuoto “alle” se è la fascia “in poi”.</p>
+      <div class="live-grid">
+        <label>Dalle
+          <input name="slot_from" type="datetime-local" value="${toLocalInput(o.slot_from)}" data-autofill />
+        </label>
+        <label>Alle
+          <input name="slot_to" type="datetime-local" value="${toLocalInput(o.slot_to)}" />
+        </label>
+      </div>
+      <div class="ma-tools">
+        <button class="btn small primary" data-act="slot-save" data-opt="${o.id}">Salva fascia</button>
+      </div>
+    </li>`;
 }
 
 function optionAdminRow(o) {

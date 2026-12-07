@@ -6,8 +6,50 @@ const MIN = 60_000;
 
 export const isLive = (o) => o.odds_end != null && Boolean(o.ramp_from) && Boolean(o.ramp_to);
 
+/**
+ * Collega ogni opzione al suo mercato (serve ai mercati a orario, dove la
+ * quota dipende anche dalle altre fasce). Da chiamare dopo ogni lettura.
+ */
+export function linkOptions(markets) {
+  for (const m of markets) {
+    for (const o of m.market_options || []) Object.defineProperty(o, '_m', { value: m, configurable: true });
+  }
+  return markets;
+}
+
+const minuteOf = (iso) => Math.floor(Date.parse(iso) / MIN);
+
+/** Mercato a orario: stessa formula di public.timed_odds (06_mercati_orario.sql). */
+function timedOdds(o, m, now) {
+  const t = Math.floor(now / MIN);
+  const opts = [...m.market_options].sort((a, b) => a.id - b.id);
+  let tot = 0;
+  let sum = 0;
+  let mine = 0;
+  for (const x of opts) {
+    const p = 1 / Number(x.odds);
+    let rem;
+    if (!x.slot_from || !x.slot_to) rem = 1;
+    else {
+      const f = minuteOf(x.slot_from);
+      const tt = minuteOf(x.slot_to);
+      if (t <= f) rem = 1;
+      else if (t >= tt) rem = 0;
+      else rem = (tt - t) / (tt - f);
+    }
+    tot += p;
+    sum += p * rem;
+    if (x.id === o.id) mine = p * rem;
+  }
+  if (!(mine > 0)) return 50;
+  let v = sum / (mine * tot);
+  v = Math.min(Math.max(v, 1.05), 50);
+  return Math.floor(v * 100 + 0.5) / 100;
+}
+
 /** Quota dell'opzione nell'istante `now` (ms). */
 export function currentOdds(o, now = Date.now()) {
+  if (o._m?.timed) return timedOdds(o, o._m, now);
   const start = Number(o.odds);
   if (!isLive(o)) return start;
   const t = Math.floor(now / MIN);
@@ -27,6 +69,11 @@ export const isClosed = (o, now = Date.now()) => Boolean(o.closes_at) && now >= 
 
 /** 'up' | 'down' | null: se la quota sta ancora cambiando, in che direzione. */
 export function trend(o, now = Date.now()) {
+  if (o._m?.timed) {
+    const a = currentOdds(o, now);
+    const b = currentOdds(o, now + MIN);
+    return b > a ? 'up' : b < a ? 'down' : null;
+  }
   if (!isLive(o)) return null;
   if (now >= Date.parse(o.ramp_to)) return null;
   const end = Number(o.odds_end);

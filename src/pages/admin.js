@@ -279,6 +279,13 @@ export async function renderAdmin(el, isCurrent) {
           break;
         }
 
+        case 'delete-market': {
+          if (!confirm(`Eliminare il mercato "${market.title}"? Le scommesse già fatte restano valide e si chiudono come sempre. Non si può annullare.`)) return;
+          ({ error } = await supabase.from('markets').delete().eq('id', marketId));
+          if (!error) toast('Mercato eliminato');
+          break;
+        }
+
         case 'rename': {
           const title = prompt('Nuovo titolo del mercato', market.title);
           if (title == null || title.trim().length < 2) return;
@@ -350,6 +357,7 @@ function marketAdminCard(m) {
         <button class="btn small ${m.active ? 'lose' : 'win'}" data-act="toggle">${m.active ? 'Sospendi' : 'Riattiva'}</button>
         <button class="btn small ghost" data-act="kind">${m.kind === 'speciale' ? 'Speciale' : 'Singola'} ⇄</button>
         <button class="btn small ghost" data-act="rename">Rinomina</button>
+        ${m.active ? '' : '<button class="btn small lose" data-act="delete-market">Elimina</button>'}
         ${m.timed ? `<button class="btn small ghost" data-act="close-before">Chiude ${m.close_before_min} min prima</button>` : ''}
       </div>
       ${m.timed ? `<p class="hint">Ogni opzione è una fascia: “dalle” e “alle” (lascia vuoto “alle” per “in poi”).
